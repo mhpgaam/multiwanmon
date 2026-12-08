@@ -85,8 +85,8 @@ _TEXTS = {
         "err.password.short": "Use at least 8 characters.",
         "err.password.mismatch": "The two passwords are different.",
         "setup.network.intro": "Choose the host interface that is cabled to the router. wanmon "
-                               "attaches to it to run the tests. The addresses are entered in "
-                               "the next step.",
+                               "attaches to it to run the tests. The addresses are entered "
+                               "for each WAN, not here.",
         "field.parent": "Host interface",
         "iface.gateway": "gateway {gateway}",
         "iface.wifi": "Wi-Fi",
@@ -187,6 +187,10 @@ _TEXTS = {
         "help.up_after": "How long the link must keep answering before the UP email. "
                          "0 means the first answer.",
         "field.ping_timeout": "Wait for each answer (seconds)",
+        "field.timezone": "Time zone",
+        "help.timezone": "For the times shown here and in the emails. Starts as the host's time "
+                         "zone. Example: Europe/London.",
+        "err.timezone": "Unknown time zone. Use a name such as Europe/London.",
         "field.targets": "Test addresses",
         "help.targets": "IPv4 addresses separated by commas. The link is up if any of them answers.",
         "err.number": "Type a whole number.",
@@ -312,7 +316,7 @@ _TEXTS = {
         "err.password.mismatch": "As duas senhas são diferentes.",
         "setup.network.intro": "Escolha a interface do host que está ligada por cabo ao "
                                "roteador. O wanmon se conecta a ela para fazer os testes. Os "
-                               "endereços são informados na próxima etapa.",
+                               "endereços são informados em cada WAN, não aqui.",
         "field.parent": "Interface do host",
         "iface.gateway": "gateway {gateway}",
         "iface.wifi": "Wi-Fi",
@@ -412,6 +416,10 @@ _TEXTS = {
         "help.up_after": "Quanto tempo o link precisa continuar respondendo antes do email de UP. "
                          "0 significa a primeira resposta.",
         "field.ping_timeout": "Esperar cada resposta por (segundos)",
+        "field.timezone": "Fuso horário",
+        "help.timezone": "Para os horários mostrados aqui e nos emails. Começa com o fuso do "
+                         "host. Exemplo: America/Sao_Paulo.",
+        "err.timezone": "Fuso horário desconhecido. Use um nome como America/Sao_Paulo.",
         "field.targets": "Endereços de teste",
         "help.targets": "Endereços IPv4 separados por vírgula. "
                         "O link está no ar se qualquer um responder.",

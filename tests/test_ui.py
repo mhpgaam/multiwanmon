@@ -83,7 +83,7 @@ class ServerCase(unittest.TestCase):
                smtp_password="app-password", to="admin@example.com",
                subject_prefix="[WAN]", language="en", **{"from": ""})
         b.post("/setup", step="timings", interval="60", retry_interval="10", down_after="60",
-               up_after="0", ping_timeout="2", targets="1.1.1.1, 8.8.8.8")
+               up_after="0", ping_timeout="2", targets="1.1.1.1, 8.8.8.8", timezone="UTC")
         b.post("/setup", step="enable")
 
 
@@ -374,7 +374,7 @@ class PagesTest(ServerCase):
         self.assertEqual(len(self.store.get()["wans"]), 2)
         b.get("/login")
         b.post("/timings", interval="30", retry_interval="10", down_after="60", up_after="0",
-               ping_timeout="2", targets="1.1.1.1")
+               ping_timeout="2", targets="1.1.1.1", timezone="UTC")
         self.assertEqual(b.path(), "/login")
         self.assertEqual(self.store.get()["timings"]["interval"], 60)
 
@@ -399,13 +399,22 @@ class PagesTest(ServerCase):
         b = self.browser
         b.get("/timings")
         b.post("/timings", interval="30", retry_interval="40", down_after="60", up_after="0",
-               ping_timeout="2", targets="1.1.1.1")
+               ping_timeout="2", targets="1.1.1.1", timezone="UTC")
         self.assertIn("Cannot be longer than the normal interval.", b.body)
         b.post("/timings", interval="30", retry_interval="10", down_after="60", up_after="0",
-               ping_timeout="2", targets="1.1.1.1")
+               ping_timeout="2", targets="1.1.1.1", timezone="UTC")
         self.assertEqual(b.path(), "/timings")
         self.assertIn("Saved.", b.body)
         self.assertEqual(self.store.get()["timings"]["interval"], 30)
+        b.post("/timings", interval="30", retry_interval="10", down_after="60", up_after="0",
+               ping_timeout="2", targets="1.1.1.1", timezone="Mars/Olympus")
+        self.assertIn("Unknown time zone.", b.body)
+        b.post("/timings", interval="30", retry_interval="10", down_after="60", up_after="0",
+               ping_timeout="2", targets="1.1.1.1", timezone="Europe/London")
+        self.assertEqual(self.store.get()["timezone"], "Europe/London")
+        self.store.update(lambda config: config.__setitem__("timezone", None))
+        b.get("/timings")
+        self.assertIn('value="%s"' % self.backend.host_timezone(), b.body)
         b.get("/email")
         b.post("/email", action="next", smtp_host="mail.example.com", smtp_port="465",
                security="ssl", username="alerts@example.com", smtp_password="",

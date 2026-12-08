@@ -436,6 +436,17 @@ input:focus-visible, select:focus-visible, textarea:focus-visible,
 .summary-list dd { text-align: left; }
 
 @media (max-width: 40rem) {
+  /* Header: name and sign-in button on the first line, the whole menu on the second. */
+  .bar nav {
+    order: 3;
+    flex: 0 0 100%;
+    flex-wrap: nowrap;
+    justify-content: space-between;
+    column-gap: 0;
+    overflow-x: auto;
+  }
+  .bar nav a { padding: 0.6rem 0.35rem; font-size: 0.95rem; white-space: nowrap; }
+  .brand { padding: 0.6rem 0; }
   .list thead { display: none; }
   .list tr { display: block; padding: 0.5rem 0; border-bottom: 1px solid var(--line); }
   .list tr:last-child { border-bottom: 0; }

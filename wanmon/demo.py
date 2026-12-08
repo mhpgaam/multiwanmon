@@ -1,5 +1,7 @@
 """Simulated backend for UI development (--demo). Never used in production."""
 
+import os
+import zoneinfo
 import threading
 from datetime import datetime, timedelta
 
@@ -89,6 +91,15 @@ class DemoBackend:
         if network["parent"] == "wlan0":
             return checks + [("wired", False)]
         return checks + [("wired", True), ("gateway", network["parent"] != "br0")]
+
+    def host_timezone(self) -> str:
+        """The time zone of the machine the demo runs on."""
+        try:
+            name = os.path.realpath("/etc/localtime").split("zoneinfo/", 1)[1]
+            zoneinfo.ZoneInfo(name)
+            return name
+        except (IndexError, KeyError, ValueError, OSError):
+            return "UTC"
 
     def diagnose(self) -> list[tuple[str, bool]]:
         network = self.store.get()["network"]

@@ -2,6 +2,7 @@
 
 import copy
 import ipaddress
+import zoneinfo
 import json
 import os
 import re
@@ -42,6 +43,7 @@ def default_config() -> dict:
         "wans": [],
         "email": copy.deepcopy(DEFAULT_EMAIL),
         "timings": copy.deepcopy(DEFAULT_TIMINGS),
+        "timezone": None,      # IANA name; None until chosen, meaning the host's time zone
         "enabled": False,
     }
 
@@ -155,6 +157,15 @@ def check_wan(label: str, ip_text: str, config: dict, skip: int | None = None):
     if errors:
         return None, errors
     return {"label": label, "source_ip": str(ip)}, {}
+
+
+def check_timezone(name: str):
+    name = name.strip()
+    try:
+        zoneinfo.ZoneInfo(name)
+    except (KeyError, ValueError, OSError):     # unknown name, or not a name at all
+        return None, {"timezone": "err.timezone"}
+    return name, {}
 
 
 def check_timings(form: dict):

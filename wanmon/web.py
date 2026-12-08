@@ -4,6 +4,7 @@ import copy
 import html
 import smtplib
 import time
+import zoneinfo
 from datetime import datetime
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -184,6 +185,9 @@ class Handler(BaseHTTPRequestHandler):
     def tr(self, key: str, **values) -> str:
         return i18n.t(self.lang, key, **values)
 
+    def timezone(self) -> str:
+        return self.cfg.get("timezone") or self.app.backend.host_timezone()
+
     def _cookie(self, name: str) -> str | None:
         try:
             jar = SimpleCookie(self.headers.get("Cookie", ""))
@@ -345,7 +349,8 @@ class Handler(BaseHTTPRequestHandler):
     # --- status ------------------------------------------------------------------
 
     def page_status(self) -> None:
-        now = datetime.now().astimezone()
+        zone = zoneinfo.ZoneInfo(self.timezone())
+        now = datetime.now(zone)
         wans = self.app.backend.status()
         timings = self.cfg["timings"]
 
@@ -365,7 +370,7 @@ class Handler(BaseHTTPRequestHandler):
         cards = []
         for wan in wans:
             elapsed = (now - wan.since).total_seconds()
-            when = fmt_time(wan.since, now)
+            when = fmt_time(wan.since.astimezone(zone), now)
             detail = self.tr("status.%s_since" % wan.state, when=when, dur=i18n.duration(elapsed))
             if wan.state == SUSPECT:
                 left = max(0, timings["down_after"] - elapsed)
@@ -379,7 +384,7 @@ class Handler(BaseHTTPRequestHandler):
                 probe_ip_label=esc(self.tr("status.probe_ip")),
                 probe_ip=esc(wan.source_ip),
                 last_check_label=esc(self.tr("status.last_check")),
-                last_check=esc(fmt_time(wan.last_check, now)),
+                last_check=esc(fmt_time(wan.last_check.astimezone(zone), now)),
             ))
 
         content = render(
@@ -863,6 +868,9 @@ class Handler(BaseHTTPRequestHandler):
         if values is None:
             values = {name: str(timings[name]) for name in st.NUMBERS}
             values["targets"] = ", ".join(timings["targets"])
+            values["timezone"] = self.timezone()
+        zones = "".join('<option value="{}">'.format(esc(name))
+                        for name in sorted(zoneinfo.available_timezones()))
         fields = "".join(
             self.text_field(name, "field." + name, values[name],
                             help_key="" if name == "ping_timeout" else "help." + name,
@@ -875,23 +883,30 @@ class Handler(BaseHTTPRequestHandler):
                 + self.text_field("targets", "field.targets", values["targets"],
                                   help_key="help.targets", error=errors.get("targets", ""),
                                   attrs='autocomplete="off" required')
+                + self.text_field("timezone", "field.timezone", values["timezone"],
+                                  help_key="help.timezone", error=errors.get("timezone", ""),
+                                  attrs='list="zones" autocomplete="off" required')
+                + '<datalist id="zones">{}</datalist>'.format(zones)
                 + '<p class="actions">{}</p></form>'.format(
                     self.button("btn.save_continue" if self.wizard else "btn.save")))
 
     def _save_timings(self) -> None:
-        form = {name: self.field(name) for name in TIMING_FIELDS}
+        form = {name: self.field(name) for name in TIMING_FIELDS + ("timezone",)}
         timings, errors = st.check_timings(form)
+        timezone, zone_errors = st.check_timezone(form["timezone"])
+        errors.update(zone_errors)
         if errors:
             self._show("timings", errors, form)
             return
         if not self.wizard:
-            self.app.store.update(lambda config: config.__setitem__("timings", timings))
+            self.app.store.update(
+                lambda config: config.update(timings=timings, timezone=timezone))
             self._saved()
             self.redirect("/timings")
             return
 
         def change(config):
-            config["timings"] = timings
+            config.update(timings=timings, timezone=timezone)
             advance(config, "timings")
         self.app.store.update(change)
         self.redirect("/setup?step=enable")

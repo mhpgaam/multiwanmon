@@ -42,6 +42,9 @@ class Backend(Protocol):
     def apply_network(self, network: dict) -> list[tuple[str, bool]]:
         """Create and attach the LAN interface; returns (check name, passed) pairs."""
 
+    def host_timezone(self) -> str:
+        """IANA name of the host's time zone, offered as the default; "UTC" if unknown."""
+
     def diagnose(self) -> list[tuple[str, bool]]:
         """The same checks for the network already configured, without changing anything."""
 
