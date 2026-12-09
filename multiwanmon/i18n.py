@@ -16,7 +16,7 @@ _TEXTS = {
         "status.empty": "No WAN has been added yet. Choose the network on the Network page, "
                         "then add the links on the WANs page.",
         "setup.title": "Create the password",
-        "notifications.intro": "How wanmon tells you that a link went down or came back.",
+        "notifications.intro": "How multiwanmon tells you that a link went down or came back.",
         "wans.need_network": "The network has not been chosen yet. WANs can only be added after "
                              "that, because their addresses belong to the network.",
         "wans.go_network": "Choose the network",
@@ -40,10 +40,10 @@ _TEXTS = {
         "err.email.retest": "Save is unlocked by a test email sent with exactly these "
                             "settings. Send a test email.",
         "mail.test.subject": "Test email, code {code}",
-        "mail.test.body": "This is a test message from wanmon.\n\n"
+        "mail.test.body": "This is a test message from multiwanmon.\n\n"
                           "Type this code on the Notifications page to finish: {code}",
         "email.account": "Sending account",
-        "email.account.help": "The email account wanmon sends from. It needs an SMTP server with "
+        "email.account.help": "The email account multiwanmon sends from. It needs an SMTP server with "
                               "a login and a password: Gmail (with an app password), iCloud, "
                               "Yahoo, Zoho, your hosting provider or your own server. Accounts "
                               "that do not offer this, such as personal Outlook.com and Hotmail, "
@@ -190,7 +190,7 @@ _TEXTS = {
         "status.mail_pending": "Emails waiting to be sent: {count}. They are tried again every "
                                "{seconds} s. Last error: {error}",
         "setup.timings.intro": "Each link is tested at the normal interval. When a test fails, "
-                               "wanmon switches to the fast interval until the outage is "
+                               "multiwanmon switches to the fast interval until the outage is "
                                "confirmed and the email is sent. Then it goes back to the normal "
                                "interval until the link answers again. The defaults suit most "
                                "networks.",
@@ -253,7 +253,7 @@ _TEXTS = {
         "status.empty": "Nenhuma WAN foi adicionada ainda. Escolha a rede na página Rede e "
                         "depois adicione os links na página WANs.",
         "setup.title": "Crie a senha",
-        "notifications.intro": "Como o wanmon avisa que um link caiu ou voltou.",
+        "notifications.intro": "Como o multiwanmon avisa que um link caiu ou voltou.",
         "wans.need_network": "A rede ainda não foi escolhida. As WANs só podem ser adicionadas "
                              "depois disso, porque os endereços delas pertencem à rede.",
         "wans.go_network": "Escolher a rede",
@@ -277,10 +277,10 @@ _TEXTS = {
         "err.email.retest": "O Salvar é liberado por um email de teste enviado com exatamente "
                             "estas configurações. Envie um email de teste.",
         "mail.test.subject": "Email de teste, código {code}",
-        "mail.test.body": "Esta é uma mensagem de teste do wanmon.\n\n"
+        "mail.test.body": "Esta é uma mensagem de teste do multiwanmon.\n\n"
                           "Digite este código na página Notificações para concluir: {code}",
         "email.account": "Conta de envio",
-        "email.account.help": "A conta de email por onde o wanmon envia. Precisa de um servidor "
+        "email.account.help": "A conta de email por onde o multiwanmon envia. Precisa de um servidor "
                               "SMTP com login e senha: Gmail (com senha de app), iCloud, Yahoo, "
                               "Zoho, o seu provedor de hospedagem ou um servidor próprio. Contas "
                               "que não oferecem isso, como Outlook.com e Hotmail pessoais, não "
@@ -427,7 +427,7 @@ _TEXTS = {
         "status.mail_pending": "Emails esperando para ser enviados: {count}. Uma nova tentativa "
                                "é feita a cada {seconds} s. Último erro: {error}",
         "setup.timings.intro": "Cada link é testado no intervalo normal. Quando um teste falha, o "
-                               "wanmon passa a testar no intervalo rápido até confirmar a queda "
+                               "multiwanmon passa a testar no intervalo rápido até confirmar a queda "
                                "e mandar o email. Depois volta ao intervalo normal até o link "
                                "responder de novo. Os valores padrão servem para a maioria das "
                                "redes.",

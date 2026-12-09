@@ -8,8 +8,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import test_ui
-from wanmon import live, mailer, monitor, net, store
-from wanmon.backend import DEFAULT_TIMINGS, DOWN, SUSPECT, UP
+from multiwanmon import live, mailer, monitor, net, store
+from multiwanmon.backend import DEFAULT_TIMINGS, DOWN, SUSPECT, UP
 
 START = datetime(2026, 1, 1, 3, 0, 0, tzinfo=timezone.utc)
 FIBER, CABLE = "192.168.1.201", "192.168.1.202"

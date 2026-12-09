@@ -15,7 +15,7 @@ from pathlib import Path
 from string import Template
 from urllib.parse import parse_qs, quote, urlsplit
 
-from . import auth, i18n, mailer
+from . import __version__, auth, i18n, mailer
 from . import demo as demo_module
 from . import store as st
 from .backend import DOWN, SUSPECT, UP
@@ -44,7 +44,7 @@ DELIVERY = ("smtp_host", "smtp_port", "security", "username", "password", "from"
 SETTINGS = ("wans", "network", "notifications", "timings")
 MASK = "\u2022" * 8       # stands in the password box for a stored SMTP password
 TIMING_FIELDS = st.NUMBERS
-RESET_COMMAND = "docker exec wanmon python3 -m wanmon --reset-password"
+RESET_COMMAND = "docker exec multiwanmon python3 -m multiwanmon --reset-password"
 TICK = "\u2713\ufe0e"      # text-style check mark and cross, never the emoji glyphs
 CROSS = "\u2717\ufe0e"
 
@@ -64,7 +64,7 @@ class Server(ThreadingHTTPServer):
         """A browser that went away is not news; anything else gets one line, not a traceback."""
         error = sys.exc_info()[1]
         if not isinstance(error, (ConnectionError, TimeoutError)):
-            print("wanmon: request failed: %r" % error, flush=True)
+            print("multiwanmon: request failed: %r" % error, flush=True)
 
 
 def make_server(host: str, port: int, app: App) -> Server:
@@ -94,7 +94,7 @@ def fmt_time(moment: datetime, now: datetime) -> str:
 
 class Handler(BaseHTTPRequestHandler):
     app: App
-    server_version = "wanmon"
+    server_version = "multiwanmon"
     sys_version = ""
     protocol_version = "HTTP/1.1"
     timeout = 30
@@ -295,7 +295,7 @@ class Handler(BaseHTTPRequestHandler):
         body = render(
             "base.html",
             lang=esc(self.lang),
-            title=esc(heading) + " · wanmon",
+            title=esc(heading) + " · multiwanmon",
             refresh=meta,
             nav=nav,
             user=user,
@@ -304,6 +304,7 @@ class Handler(BaseHTTPRequestHandler):
             content=content,
             lang_label=esc(self.tr("lang.label")),
             langs=langs,
+            version=esc(__version__),
         )
         self.send_body(status, "text/html; charset=utf-8", body.encode("utf-8"))
 
@@ -665,7 +666,7 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     results = backend.apply_network(network)
                 except Exception as error:
-                    print("wanmon: network test failed: %r" % error, flush=True)
+                    print("multiwanmon: network test failed: %r" % error, flush=True)
                     results = [("lan", False)]
                 record["passed"] = all(ok for _, ok in results)
                 record["results"] = results

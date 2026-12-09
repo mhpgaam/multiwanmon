@@ -1,8 +1,8 @@
 services:
-  wanmon:
-    image: wanmon:dev
+  multiwanmon:
+    image: multiwanmon:dev
     build: .
-    container_name: wanmon          # the password reset command relies on this name
+    container_name: multiwanmon          # the password reset command relies on this name
     restart: unless-stopped
     logging:                        # the log holds only state changes; keep it small anyway
       driver: json-file
@@ -14,8 +14,8 @@ services:
     cap_add:
       - NET_ADMIN                   # to add the per-WAN addresses and routes
     volumes:
-      - wanmon-data:/data
+      - multiwanmon-data:/data
       - /var/run/docker.sock:/var/run/docker.sock   # to create the LAN network
 
 volumes:
-  wanmon-data:
+  multiwanmon-data:

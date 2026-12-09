@@ -104,7 +104,7 @@ class Monitor:
             self._state_file.write_text(json.dumps(outages), encoding="utf-8")
             self._saved = outages
         except OSError as error:
-            print("wanmon: could not save the link states: %s" % error, flush=True)
+            print("multiwanmon: could not save the link states: %s" % error, flush=True)
 
     def _new_link(self, wan: dict, mono: float, wall: datetime) -> Link:
         link = Link(wan, mono, wall)
@@ -157,6 +157,6 @@ class Monitor:
             try:
                 wait = self.tick()
             except Exception as error:      # the monitor must survive anything; try again
-                print("wanmon: monitor error: %r" % error, flush=True)
+                print("multiwanmon: monitor error: %r" % error, flush=True)
                 wait = IDLE
             stop.wait(wait)

@@ -110,11 +110,11 @@ class Outbox:
                 with self._lock:
                     changed, self._error = text != self._error, text
                 if changed:     # the same problem is logged once, not at every attempt
-                    print("wanmon: email not sent, will retry: " + text, flush=True)
+                    print("multiwanmon: email not sent, will retry: " + text, flush=True)
                 return
             with self._lock:
                 self._queue.pop(0)
-            print("wanmon: email sent: " + subject, flush=True)
+            print("multiwanmon: email sent: " + subject, flush=True)
 
     def run(self, stop: threading.Event) -> None:
         while not stop.is_set():
@@ -125,4 +125,4 @@ class Outbox:
             try:
                 self.flush()
             except Exception as error:      # the sender must survive anything; try again
-                print("wanmon: email error: %r" % error, flush=True)
+                print("multiwanmon: email error: %r" % error, flush=True)

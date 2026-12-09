@@ -4,9 +4,9 @@ FROM python:3-alpine
 RUN apk add --no-cache iproute2 iputils tzdata
 
 WORKDIR /app
-COPY wanmon ./wanmon
+COPY multiwanmon ./multiwanmon
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 
 EXPOSE 8926
-ENTRYPOINT ["python3", "-m", "wanmon"]
+ENTRYPOINT ["python3", "-m", "multiwanmon"]
 CMD ["--port", "8926", "--data", "/data"]

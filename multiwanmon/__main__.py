@@ -1,4 +1,4 @@
-"""Entry point: python3 -m wanmon [--port 8926] [--data /data] [--demo | --no-docker]"""
+"""Entry point: python3 -m multiwanmon [--port 8926] [--data /data] [--demo | --no-docker]"""
 
 import argparse
 import sys
@@ -7,7 +7,7 @@ import zoneinfo
 
 from pathlib import Path
 
-from . import auth, demo, dockerapi, live, mailer, monitor, net, prober, store, web
+from . import __version__, auth, demo, dockerapi, live, mailer, monitor, net, prober, store, web
 
 
 def announcer(config, backend_zone, outbox):
@@ -20,7 +20,7 @@ def announcer(config, backend_zone, outbox):
             zone = None
         moment = event.ended or event.started
         now = " · ".join("{} {}".format(wan.label, wan.state.upper()) for wan in status)
-        print("wanmon: {:%Y-%m-%d %H:%M:%S} {} {}. Now: {}".format(
+        print("multiwanmon: {:%Y-%m-%d %H:%M:%S} {} {}. Now: {}".format(
             moment.astimezone(zone), event.label, event.kind.upper(), now), flush=True)
         email = settings["email"]
         if email["enabled"]:
@@ -29,7 +29,7 @@ def announcer(config, backend_zone, outbox):
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(prog="wanmon", description="Multi-WAN link monitor")
+    parser = argparse.ArgumentParser(prog="multiwanmon", description="Multi-WAN link monitor")
     parser.add_argument("--host", default="0.0.0.0", help="address to listen on")
     parser.add_argument("--port", type=int, default=8926, help="port of the web UI")
     parser.add_argument("--data", default="/data", help="directory holding config.json")
@@ -49,13 +49,13 @@ def main() -> int:
 
     if args.reset_password:
         store.Store(args.data).update(lambda config: config.__setitem__("auth", None))
-        print("wanmon: password removed. Open the web UI to set a new one.")
+        print("multiwanmon: password removed. Open the web UI to set a new one.")
         return 0
 
     if args.reset_all:
         store.Store(args.data).erase()
         (Path(args.data) / "state.json").unlink(missing_ok=True)
-        print("wanmon: every setting was erased. Open the web UI to start again.")
+        print("multiwanmon: every setting was erased. Open the web UI to start again.")
         return 0
 
     config = store.Store(args.data)
@@ -78,7 +78,7 @@ def main() -> int:
     app = web.App(store=config, backend=backend, sessions=auth.Sessions(), demo=args.demo)
     server = web.make_server(args.host, args.port, app)
     mode = " (demo mode)" if args.demo else " (no Docker)" if args.no_docker else ""
-    print(f"wanmon: listening on http://{args.host}:{args.port}{mode}", flush=True)
+    print(f"multiwanmon {__version__}: listening on http://{args.host}:{args.port}{mode}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

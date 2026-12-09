@@ -11,7 +11,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from wanmon import auth, demo, i18n, store, web
+from multiwanmon import auth, demo, i18n, store, web
 
 PASSWORD = "correct horse battery"
 
@@ -236,6 +236,7 @@ class SetupTest(ServerCase):
             self.assertEqual(b.path(), "/setup", path)
         self.assertNotIn("<nav", b.body)
         self.assertNotIn("<script", b.body)
+        self.assertRegex(b.body, r"multiwanmon v\d+\.\d+\.\d+</span>")     # on every page
 
     def test_password_rules(self):
         b = self.browser
@@ -474,7 +475,7 @@ class SetupTest(ServerCase):
         self.configure()
         b.post("/logout")
         self.assertIn("--reset-password", b.body)
-        # what "python3 -m wanmon --reset-password" does, from another process
+        # what "python3 -m multiwanmon --reset-password" does, from another process
         store.Store(self.tmp.name).update(lambda config: config.__setitem__("auth", None))
         b.get("/")
         self.assertEqual(b.path(), "/setup")
@@ -622,7 +623,7 @@ class PagesTest(ServerCase):
     def test_reset_all_from_the_host(self):
         b = self.browser
         self.assertEqual(b.get("/wans"), 200)
-        store.Store(self.tmp.name).erase()      # what "python3 -m wanmon --reset-all" does
+        store.Store(self.tmp.name).erase()      # what "python3 -m multiwanmon --reset-all" does
         b.get("/wans")
         self.assertEqual(b.path(), "/setup")
         self.assertIn("Choose the administrator password.", b.body)

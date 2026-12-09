@@ -1,8 +1,8 @@
-"""Run by wanmon inside a short-lived helper container on the host's network.
+"""Run by multiwanmon inside a short-lived helper container on the host's network.
 
-A container on a bridge network cannot see the host's interfaces, so wanmon starts its own
+A container on a bridge network cannot see the host's interfaces, so multiwanmon starts its own
 image with `--network host` and /etc mounted read-only at /host/etc, and reads the JSON
-printed here.   python3 -m wanmon.hostinfo info | arping IFACE IP | ping IFACE TARGET
+printed here.   python3 -m multiwanmon.hostinfo info | arping IFACE IP | ping IFACE TARGET
 """
 
 import json

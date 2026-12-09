@@ -77,7 +77,7 @@ class HostNetwork:
 
 # --- inside the Docker container ----------------------------------------------------
 
-NETWORK = "wanmon-lan"      # the ipvlan network wanmon creates and attaches itself to
+NETWORK = "multiwanmon-lan"      # the ipvlan network multiwanmon creates and attaches itself to
 TABLE = "100"               # routing table used only by the tests
 
 
@@ -117,7 +117,7 @@ class DockerNetwork:
 
     def _fail(self, error: Exception) -> None:
         if str(error) != self.error:        # log each distinct problem once
-            print("wanmon: network: %s" % error, flush=True)
+            print("multiwanmon: network: %s" % error, flush=True)
         self.error = str(error)
 
     # host facts, through the helper container
@@ -125,7 +125,7 @@ class DockerNetwork:
     def _helper(self, *args: str):
         try:
             image = self.docker.container(self.hostname)["Image"]
-            output = self.docker.run(image, ["python3", "-m", "wanmon.hostinfo", *args],
+            output = self.docker.run(image, ["python3", "-m", "multiwanmon.hostinfo", *args],
                                      binds=["/etc:/host/etc:ro"])
             return json.loads(output.strip().splitlines()[-1])
         except (DockerError, ValueError, IndexError, KeyError):
