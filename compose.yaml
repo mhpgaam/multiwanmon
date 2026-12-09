@@ -1,7 +1,6 @@
 services:
   multiwanmon:
-    image: multiwanmon:dev
-    build: .
+    image: ghcr.io/mhpgaam/multiwanmon:latest
     container_name: multiwanmon          # the password reset command relies on this name
     restart: unless-stopped
     logging:                        # the log holds only state changes; keep it small anyway
