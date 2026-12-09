@@ -1,10 +1,9 @@
 """Simulated backend for UI development (--demo). Never used in production."""
 
-import os
-import zoneinfo
 import threading
 from datetime import datetime, timedelta
 
+from . import net
 from .backend import DOWN, SUSPECT, UP, WanStatus
 
 INTERFACES = [
@@ -41,7 +40,7 @@ SAMPLE = {
         {"label": "Cable", "source_ip": "192.168.1.202"},
         {"label": "LTE", "source_ip": "192.168.1.203"},
     ],
-    "email": {"smtp_host": "smtp.example.com", "smtp_port": 587, "security": "starttls",
+    "email": {"enabled": True, "smtp_host": "smtp.example.com", "smtp_port": 587, "security": "starttls",
               "username": "alerts@example.com", "password": "", "from": "",
               "to": ["admin@example.com"], "subject_prefix": "[WAN]", "language": "en"},
 }
@@ -88,18 +87,11 @@ class DemoBackend:
 
     def apply_network(self, network: dict) -> list[tuple[str, bool]]:
         checks = [("docker_socket", True), ("net_admin", True)]
-        if network["parent"] == "wlan0":
-            return checks + [("wired", False)]
-        return checks + [("wired", True), ("gateway", network["parent"] != "br0")]
+        return checks + [("lan", True), ("gateway", network["parent"] != "br0")]
 
     def host_timezone(self) -> str:
         """The time zone of the machine the demo runs on."""
-        try:
-            name = os.path.realpath("/etc/localtime").split("zoneinfo/", 1)[1]
-            zoneinfo.ZoneInfo(name)
-            return name
-        except (IndexError, KeyError, ValueError, OSError):
-            return "UTC"
+        return net.local_timezone()
 
     def diagnose(self) -> list[tuple[str, bool]]:
         network = self.store.get()["network"]
@@ -107,6 +99,9 @@ class DemoBackend:
 
     def ip_in_use(self, ip: str) -> bool:
         return ip.endswith(".13")
+
+    def mail_pending(self) -> tuple[int, str]:
+        return 0, ""
 
     def test_wan(self, wan: dict, timings: dict) -> list[tuple[str, bool]]:
         answered = not wan["source_ip"].endswith(".66")

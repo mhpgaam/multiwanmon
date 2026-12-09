@@ -17,7 +17,7 @@ DEFAULT_TIMINGS = {
     "interval": 60,
     "retry_interval": 10,
     "down_after": 60,
-    "up_after": 0,
+    "up_after": 60,     # a single answer is not enough: routers leak for a moment when links change
     "ping_timeout": 2,
     "targets": ["1.1.1.1", "8.8.8.8"],
 }
@@ -29,7 +29,7 @@ class WanStatus:
     source_ip: str
     state: str            # UP, SUSPECT or DOWN
     since: datetime       # start of the current state; for SUSPECT and DOWN, the first failed test
-    last_check: datetime
+    last_check: datetime | None    # None until the first test
 
 
 class Backend(Protocol):
@@ -53,3 +53,6 @@ class Backend(Protocol):
 
     def test_wan(self, wan: dict, timings: dict) -> list[tuple[str, bool]]:
         """One test of a WAN right now; returns (target, answered) pairs."""
+
+    def mail_pending(self) -> tuple[int, str]:
+        """Alert emails that could not be sent yet, and why the last attempt failed."""

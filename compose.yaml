@@ -1,0 +1,21 @@
+services:
+  wanmon:
+    image: wanmon:dev
+    build: .
+    container_name: wanmon          # the password reset command relies on this name
+    restart: unless-stopped
+    logging:                        # the log holds only state changes; keep it small anyway
+      driver: json-file
+      options:
+        max-size: "1m"
+        max-file: "2"
+    ports:
+      - "8926:8926"                 # change the left-hand side to use another port
+    cap_add:
+      - NET_ADMIN                   # to add the per-WAN addresses and routes
+    volumes:
+      - wanmon-data:/data
+      - /var/run/docker.sock:/var/run/docker.sock   # to create the LAN network
+
+volumes:
+  wanmon-data:

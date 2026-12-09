@@ -2,7 +2,10 @@
 
 import copy
 import html
+import secrets
 import smtplib
+import sys
+import threading
 import time
 import zoneinfo
 from datetime import datetime
@@ -16,16 +19,17 @@ from . import auth, i18n, mailer
 from . import demo as demo_module
 from . import store as st
 from .backend import DOWN, SUSPECT, UP
-from .store import SETUP_STEPS
 
 ROOT = Path(__file__).parent
 REFRESH_SECONDS = 10
+RESEND_SECONDS = 60     # wait before the same test email may be sent again
+BUSY_SECONDS = 1        # reload this often while a test is running in the background
 MAX_BODY = 64 * 1024
 NAV = (
     ("status", "/"),
     ("wans", "/wans"),
     ("network", "/network"),
-    ("email", "/email"),
+    ("notifications", "/notifications"),
     ("timings", "/timings"),
     ("account", "/account"),
 )
@@ -34,8 +38,12 @@ CSP = ("default-src 'none'; style-src 'self'; img-src 'self' data:; "
        "form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 EMAIL_FIELDS = ("smtp_host", "smtp_port", "security", "username", "from", "to",
                 "subject_prefix", "language")
-SETTINGS = ("wans", "network", "email", "timings")     # pages that reuse the wizard's forms
-TIMING_FIELDS = st.NUMBERS + ("targets",)
+# What decides whether an email arrives. Only a change to one of these asks for a new test;
+# the subject prefix and the language of the messages do not.
+DELIVERY = ("smtp_host", "smtp_port", "security", "username", "password", "from", "to")
+SETTINGS = ("wans", "network", "notifications", "timings")
+MASK = "\u2022" * 8       # stands in the password box for a stored SMTP password
+TIMING_FIELDS = st.NUMBERS
 RESET_COMMAND = "docker exec wanmon python3 -m wanmon --reset-password"
 TICK = "\u2713\ufe0e"      # text-style check mark and cross, never the emoji glyphs
 CROSS = "\u2717\ufe0e"
@@ -49,9 +57,19 @@ class App:
         self.demo = demo
 
 
-def make_server(host: str, port: int, app: App) -> ThreadingHTTPServer:
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address) -> None:
+        """A browser that went away is not news; anything else gets one line, not a traceback."""
+        error = sys.exc_info()[1]
+        if not isinstance(error, (ConnectionError, TimeoutError)):
+            print("wanmon: request failed: %r" % error, flush=True)
+
+
+def make_server(host: str, port: int, app: App) -> Server:
     handler = type("BoundHandler", (Handler,), {"app": app})
-    return ThreadingHTTPServer((host, port), handler)
+    return Server((host, port), handler)
 
 
 def esc(value) -> str:
@@ -64,14 +82,14 @@ def render(name: str, **context) -> str:
     return Template(text).substitute(context)
 
 
+def same_delivery(one: dict, other: dict) -> bool:
+    return all(one[name] == other[name] for name in DELIVERY)
+
+
 def fmt_time(moment: datetime, now: datetime) -> str:
     if moment.date() == now.date():
         return moment.strftime("%H:%M:%S")
     return moment.strftime("%Y-%m-%d %H:%M")
-
-
-def advance(config: dict, step: str) -> None:
-    config["setup"] = max(config["setup"], SETUP_STEPS.index(step) + 1)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -80,6 +98,9 @@ class Handler(BaseHTTPRequestHandler):
     sys_version = ""
     protocol_version = "HTTP/1.1"
     timeout = 30
+
+    def log_message(self, format, *args) -> None:
+        """Requests are not logged: the log holds only state changes and problems."""
 
     # --- request handling --------------------------------------------------------
 
@@ -95,8 +116,8 @@ class Handler(BaseHTTPRequestHandler):
         self.query = parse_qs(url.query)
         self.form = {}
         self.out_headers = []
+        self.refresh = 0        # seconds; set by a page that is waiting for a result
         self.session = None
-        self.wizard = self.route == "/setup"
         self.lang = i18n.pick(self._cookie("lang"), self.headers.get("Accept-Language"))
 
         if method == "GET" and self.route.startswith("/static/"):
@@ -146,22 +167,16 @@ class Handler(BaseHTTPRequestHandler):
         route = self.route
         if route == "/lang" or (route == "/demo" and self.app.demo):
             return None
-        if self.cfg["auth"] is None:
+        if self.cfg["auth"] is None:        # nothing works before the password exists
             return None if route == "/setup" else "/setup"
-        if not self.session.authed:
-            # Once the setup is finished anyone may look at every page and run a manual test;
-            # changing things needs the password.
-            harmless = self.command == "GET" or (route == "/wans"
-                                                 and self.field("action") == "test")
-            public = harmless and st.setup_done(self.cfg) and route != "/setup"
-            return None if public or route == "/login" else "/login"
-        if route == "/login":
-            return "/"
-        if not st.setup_done(self.cfg):
-            return None if route in ("/setup", "/logout") else "/setup"
         if route == "/setup":
             return "/"
-        return None
+        if self.session.authed:
+            return "/" if route == "/login" else None
+        # Anyone may look at every page and run a manual test; changing things needs the
+        # password.
+        harmless = self.command == "GET" or (route == "/wans" and self.field("action") == "test")
+        return None if harmless or route == "/login" else "/login"
 
     def _read_form(self) -> bool:
         try:
@@ -239,7 +254,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_body(200, STATIC[name], (ROOT / "static" / name).read_bytes())
 
     def send_page(self, page: str, heading: str, content: str, *, status: int = 200,
-                  refresh: bool = False, bare: bool = False) -> None:
+                  refresh: int = 0, bare: bool = False) -> None:
         """bare pages (setup, sign in, errors) have no main menu."""
         nav = ""
         if not bare:
@@ -251,7 +266,8 @@ class Handler(BaseHTTPRequestHandler):
                 for key, href in NAV))
         user = ""
         if not bare and not self.session.authed:
-            user = '<a class="btn quiet logout" href="/login">{}</a>'.format(esc(self.tr("btn.login")))
+            user = '<a class="btn quiet logout" href="/login?next={}">{}</a>'.format(
+                quote(self.route, safe="/"), esc(self.tr("btn.login")))
             if page == "wans":          # only the "test now" buttons are left, and they work
                 content = self.notice("info", self.tr("readonly.notice")) + content
             elif page in SETTINGS or page == "account":
@@ -275,7 +291,7 @@ class Handler(BaseHTTPRequestHandler):
                 text=esc(self.tr("demo.banner")), link=esc(self.tr("demo.link")))
         meta = ""
         if refresh:
-            meta = '<meta http-equiv="refresh" content="{}">'.format(REFRESH_SECONDS)
+            meta = '<meta http-equiv="refresh" content="{}">'.format(refresh)
         body = render(
             "base.html",
             lang=esc(self.lang),
@@ -301,10 +317,9 @@ class Handler(BaseHTTPRequestHandler):
     def csrf_input(self) -> str:
         return '<input type="hidden" name="csrf" value="{}">'.format(esc(self.session.csrf))
 
-    def form_open(self, action: str, step: str = "", cls: str = "form") -> str:
-        hidden = '<input type="hidden" name="step" value="{}">'.format(esc(step)) if step else ""
-        return '<form class="{}" method="post" action="{}">{}{}'.format(
-            cls, action, self.csrf_input(), hidden)
+    def form_open(self, action: str, cls: str = "form") -> str:
+        return '<form class="{}" method="post" action="{}">{}'.format(
+            cls, action, self.csrf_input())
 
     def _wrap(self, name: str, label_key: str, control: str, help_key: str, error: str) -> str:
         parts = ['<div class="field{}">'.format(" invalid" if error else ""),
@@ -384,10 +399,16 @@ class Handler(BaseHTTPRequestHandler):
                 probe_ip_label=esc(self.tr("status.probe_ip")),
                 probe_ip=esc(wan.source_ip),
                 last_check_label=esc(self.tr("status.last_check")),
-                last_check=esc(fmt_time(wan.last_check.astimezone(zone), now)),
+                last_check=esc(fmt_time(wan.last_check.astimezone(zone), now)
+                               if wan.last_check else "\u2013"),
             ))
 
-        content = render(
+        waiting, error = self.app.backend.mail_pending()
+        notice = ""
+        if waiting:
+            notice = self.notice("error", self.tr("status.mail_pending", count=waiting,
+                                                  seconds=mailer.RETRY, error=error))
+        content = notice + render(
             "status.html",
             worst=esc(worst),
             summary="<br>".join(esc(line) for line in lines),
@@ -395,38 +416,28 @@ class Handler(BaseHTTPRequestHandler):
             updated=esc(self.tr("status.updated", time=now.strftime("%H:%M:%S"),
                                 seconds=REFRESH_SECONDS)),
         )
-        self.send_page("status", self.tr("status.title"), content, refresh=True)
+        self.send_page("status", self.tr("status.title"), content, refresh=REFRESH_SECONDS)
 
-    # --- settings pages (the wizard's forms, one per page) --------------------------
+    # --- settings pages ------------------------------------------------------------
 
     def page_settings(self, key: str, errors: dict | None = None,
                       values: dict | None = None) -> None:
         errors = errors or {}
         flash = self.session.pop_flash()
-        content = self._notices(errors, flash) + getattr(self, "_setup_" + key)(
-            errors, values, flash)
-        self.send_page(key, self.tr("nav." + key), content)
+        content = self._notices(errors, flash) + getattr(self, "_form_" + key)(errors, values)
+        self.send_page(key, self.tr("nav." + key), content, refresh=self.refresh)
+
+    def _busy(self, key: str) -> str:
+        """Shown while a test runs: the page reloads by itself until the result is there."""
+        self.refresh = BUSY_SECONDS
+        return '<p class="notice notice-info busy" role="status">{}</p>'.format(
+            esc(self.tr(key)))
 
     def _notices(self, errors: dict, flash: dict) -> str:
         out = self.notice("error", self.tr(errors["_"])) if "_" in errors else ""
         if "notice" in flash:
             out += self.notice(*flash["notice"])
         return out
-
-    def _form(self, step: str, cls: str = "form") -> str:
-        return self.form_open("/setup" if self.wizard else "/" + step,
-                              step if self.wizard else "", cls)
-
-    def _url(self, step: str, query: str = "") -> str:
-        if self.wizard:
-            return "/setup?step=" + step + ("&" + query if query else "")
-        return "/" + step + ("?" + query if query else "")
-
-    def _show(self, step: str, errors: dict, values: dict | None = None) -> None:
-        if self.wizard:
-            self.page_setup(errors, values)
-        else:
-            self.page_settings(step, errors, values)
 
     def _saved(self) -> None:
         self.session.flash["notice"] = ("ok", self.tr("saved"))
@@ -445,7 +456,6 @@ class Handler(BaseHTTPRequestHandler):
         def password(name, autocomplete):
             label = "field.new_password" if name == "password" else "field." + name
             return self.text_field(name, label, kind="password",
-                                   help_key="help.password" if name == "password" else "",
                                    error=errors.get(name, ""),
                                    attrs='autocomplete="{}" required'.format(autocomplete))
 
@@ -484,8 +494,16 @@ class Handler(BaseHTTPRequestHandler):
 
     # --- sign in and out ---------------------------------------------------------
 
+    def _next(self) -> str:
+        """The page to go back to after signing in; only a path of this site is accepted."""
+        target = self._param("next") or self.field("next")
+        if not target.startswith("/") or target.startswith("//") or "\\" in target:
+            target = "/"
+        return target
+
     def page_login(self, error: str = "") -> None:
         content = (self.form_open("/login")
+                   + '<input type="hidden" name="next" value="{}">'.format(esc(self._next()))
                    + self.text_field("password", "field.password", kind="password", error=error,
                                      attrs='autocomplete="current-password" autofocus required')
                    + '<p class="actions">{}</p></form>'.format(self.button("btn.login"))
@@ -496,7 +514,7 @@ class Handler(BaseHTTPRequestHandler):
     def post_login(self) -> None:
         if auth.verify_password(self.raw("password"), self.cfg["auth"]):
             self._sign_in()
-            self.redirect("/")
+            self.redirect(self._next())     # back to the page the sign-in was started from
         else:
             time.sleep(1)
             self.page_login("err.login")
@@ -508,9 +526,7 @@ class Handler(BaseHTTPRequestHandler):
         self.redirect("/login")
 
     def set_lang(self) -> None:
-        target = self._param("next")
-        if not target.startswith("/") or target.startswith("//") or "\\" in target:
-            target = "/"
+        target = self._next()
         code = self._param("l")
         if code in i18n.LANGS:
             self.out_headers.append(
@@ -518,91 +534,40 @@ class Handler(BaseHTTPRequestHandler):
                  "lang={}; Path=/; Max-Age=31536000; SameSite=Lax; HttpOnly".format(code)))
         self.redirect(target)
 
-    # --- setup wizard ------------------------------------------------------------
+    # --- first visit: create the password --------------------------------------------
 
-    def _reached(self) -> int:
-        return min(self.cfg["setup"], len(SETUP_STEPS) - 1)
-
-    def page_setup(self, errors: dict | None = None, values: dict | None = None) -> None:
+    def page_setup(self, errors: dict | None = None) -> None:
         errors = errors or {}
-        if self.cfg["auth"] is None and st.setup_done(self.cfg):
-            # The password was removed with --reset-password; every other setting was kept.
-            self.send_page("", self.tr("reset.title"),
-                           self._setup_password(errors, None, {}), bare=True)
-            return
-        reached = self._reached()
-        wanted = self._param("step") or self.field("step")
-        index = SETUP_STEPS.index(wanted) if wanted in SETUP_STEPS else reached
-        index = min(index, reached)
-        step = SETUP_STEPS[index]
-        flash = self.session.pop_flash()
-        body = getattr(self, "_setup_" + step)(errors, values, flash)
-
-        items = []
-        for position, name in enumerate(SETUP_STEPS):
-            label = esc(self.tr("setup.step." + name))
-            if position == index:
-                items.append('<li class="current" aria-current="step">{}</li>'.format(label))
-            elif position <= reached:
-                items.append('<li class="done"><a href="/setup?step={}">{}</a></li>'.format(
-                    name, label))
-            else:
-                items.append("<li>{}</li>".format(label))
-        content = '<ol class="steps" aria-label="{}">{}</ol><h2>{}. {}</h2>{}{}'.format(
-            esc(self.tr("setup.steps")), "".join(items), index + 1,
-            esc(self.tr("setup.step." + step)), self._notices(errors, flash), body)
-        self.send_page("", self.tr("setup.title"), content, bare=True)
+        # Settings without a password: it was removed with --reset-password.
+        reset = self.cfg["network"] is not None or bool(self.cfg["wans"])
+        content = (self._intro("reset.intro" if reset else "setup.password.intro")
+                   + self.form_open("/setup")
+                   + self.text_field("password", "field.password", kind="password",
+                                     error=errors.get("password", ""),
+                                     attrs='autocomplete="new-password" autofocus required')
+                   + self.text_field("password2", "field.password2", kind="password",
+                                     error=errors.get("password2", ""),
+                                     attrs='autocomplete="new-password" required')
+                   + '<p class="actions">{}</p></form>'.format(self.button("btn.set_password")))
+        self.send_page("", self.tr("reset.title" if reset else "setup.title"), content, bare=True)
 
     def post_setup(self) -> None:
-        step = self.field("step")
-        allowed = step in SETUP_STEPS and SETUP_STEPS.index(step) <= self._reached()
-        if not allowed or (self.cfg["auth"] is None and step != "password"):
-            self.redirect("/setup")
-            return
-        getattr(self, "_save_" + step)()
-
-    def _intro(self, key: str) -> str:
-        return '<p class="intro">{}</p>'.format(esc(self.tr(key)))
-
-    def _continue(self, step: str) -> str:
-        return '<p class="actions"><a class="btn primary" href="/setup?step={}">{}</a></p>'.format(
-            step, esc(self.tr("btn.continue")))
-
-    # step 1: password
-
-    def _setup_password(self, errors, values, flash) -> str:
-        if self.cfg["auth"] is not None:
-            return self._intro("setup.password.done") + self._continue("network")
-        intro = "reset.intro" if st.setup_done(self.cfg) else "setup.password.intro"
-        return (self._intro(intro)
-                + self.form_open("/setup", "password")
-                + self.text_field("password", "field.password", kind="password",
-                                  help_key="help.password", error=errors.get("password", ""),
-                                  attrs='autocomplete="new-password" autofocus required')
-                + self.text_field("password2", "field.password2", kind="password",
-                                  error=errors.get("password2", ""),
-                                  attrs='autocomplete="new-password" required')
-                + '<p class="actions">{}</p></form>'.format(self.button("btn.set_password")))
-
-    def _save_password(self) -> None:
-        if self.cfg["auth"] is not None:
-            self.redirect("/setup")
-            return
         password = self.raw("password")
         errors = st.check_password(password, self.raw("password2"))
         if errors:
             self.page_setup(errors)
             return
         record = auth.hash_password(password)
+        self.app.store.update(lambda config: config.__setitem__("auth", record))
+        self.app.sessions.clear()       # after a reset, whoever was signed in no longer is
+        self.session = self.app.sessions.create(authed=True)
+        self._set_session_cookie()
+        self.redirect("/")
 
-        def change(config):
-            config["auth"] = record
-            advance(config, "password")
-        self.app.store.update(change)
-        self._sign_in()
-        self.redirect("/setup")
+    def _intro(self, key: str) -> str:
+        return '<p class="intro">{}</p>'.format(esc(self.tr(key)))
 
-    # step 2: network
+    # --- network ---------------------------------------------------------------------
 
     def _checks(self, results) -> str:
         items = "".join(
@@ -612,74 +577,121 @@ class Handler(BaseHTTPRequestHandler):
             for name, passed in results)
         return '<h3>{}</h3><ul class="checks">{}</ul>'.format(esc(self.tr("diag.title")), items)
 
-    def _setup_network(self, errors, values, flash) -> str:
+    def _form_network(self, errors, values) -> str:
         network = self.cfg["network"]
         interfaces = self.app.backend.interfaces()
+        saved = {"parent": network["parent"] if network else "",
+                 "targets": ", ".join(self.cfg["timings"]["targets"])}
+        tested = self.session.notes.get("network_test")     # the last test of this session
         if values is None:
-            first = interfaces[0]["name"] if interfaces else ""
-            values = {"parent": network["parent"] if network else first}
+            values = dict(tested["values"]) if tested else dict(saved)
+            if not values["parent"] and interfaces:
+                values["parent"] = interfaces[0]["name"]
+        running = bool(tested) and tested["results"] is None
+        results = tested["results"] if tested and tested["values"] == values else None
+        # Save is unlocked by a passed test of exactly these values.
+        ready = not errors and results is not None and tested["passed"]
+        # What is on screen was tested. The page has no JavaScript, so the stylesheet does the
+        # reacting: as soon as another interface is picked, or the addresses stop matching the
+        # pattern below, it hides the result and locks Save. The server checks again when the
+        # form arrives.
+        baseline = results is not None
+        pattern = ""
+        if baseline:
+            pattern = ' pattern="{}"'.format(esc(values["targets"].replace(".", "\\.")))
         radios = "".join(
             '<label class="radio"><input type="radio" name="parent" value="{name}"{checked}>'
             '<span><strong>{name}</strong> <span class="muted">{subnet} · {gateway}</span>'
-            '{wifi}</span></label>'.format(
+            '</span></label>'.format(
                 name=esc(iface["name"]),
-                checked=" checked" if iface["name"] == values["parent"] else "",
+                checked=(" checked data-tested" if baseline else " checked")
+                if iface["name"] == values["parent"] else "",
                 subnet=esc(iface["subnet"]),
-                gateway=esc(self.tr("iface.gateway", gateway=iface["gateway"])),
-                wifi=' <span class="tag">{}</span>'.format(esc(self.tr("iface.wifi")))
-                if iface["wifi"] else "")
+                gateway=esc(self.tr("iface.gateway", gateway=iface["gateway"])))
             for iface in interfaces)
         parent_error = ""
         if "parent" in errors:
             parent_error = '<p class="error">{}</p>'.format(esc(self.tr(errors["parent"])))
-        results = flash.get("diag")
-        passed = results is None or all(ok for _, ok in results)
-        saved = network is not None and not errors and passed
-
-        out = self._intro("setup.network.intro")
-        if saved:
-            out += self.notice("ok", self.tr("setup.network.saved", parent=network["parent"]))
-        out += (self._form("network")
-                + '<fieldset class="field{}"><legend>{}</legend>{}{}</fieldset>'.format(
-                    " invalid" if parent_error else "", esc(self.tr("field.parent")),
-                    radios, parent_error)
-                + '<p class="actions">{}</p></form>'.format(
-                    self.button("btn.save_test",
-                                cls="secondary" if saved and self.wizard else "primary")))
-        if results is None and network is not None and not self.wizard and not errors:
+        proceed = '<button class="btn {}" name="action" value="next"{}>{}</button>'.format(
+            "primary" if ready else "secondary", "" if ready else " disabled",
+            esc(self.tr("btn.save")))
+        busy = " disabled" if running else ""
+        out = (self._intro("setup.network.intro")
+               + '<div class="{}">'.format("tested" if baseline else "untested")
+               + self.form_open("/network")
+               + '<fieldset class="field{}"><legend>{}</legend>{}{}</fieldset>'.format(
+                   " invalid" if parent_error else "", esc(self.tr("field.parent")),
+                   radios, parent_error)
+               + self.text_field("targets", "field.targets", values["targets"],
+                                 help_key="help.targets", error=errors.get("targets", ""),
+                                 attrs='autocomplete="off" required' + pattern)
+               + '<p class="actions"><button class="btn {}" name="action" value="test" '
+                 'formnovalidate{}>{}</button> {}</p><p class="retest">{}</p></form>'.format(
+                     "secondary" if ready else "primary", busy,
+                     esc(self.tr("btn.test_network")), proceed,
+                     esc(self.tr("err.network.retest"))))
+        if running:
+            out += self._busy("network.testing")
+        elif results is None and network is not None and not errors and values == saved:
             results = self.app.backend.diagnose()
         if results:
-            out += self._checks(results)
-        if saved and self.wizard:
-            out += self._continue("wans")
-        return out
+            out += '<div class="results">{}</div>'.format(self._checks(results))
+        return out + "</div>"
 
     def _save_network(self) -> None:
+        """"Test" checks the typed values and saves nothing; only Save saves."""
         backend = self.app.backend
-        values = {"parent": self.field("parent")}
+        notes = self.session.notes
+        values = {"parent": self.field("parent"), "targets": self.field("targets")}
         network, errors = st.check_network(values["parent"], backend.interfaces(),
                                            self.cfg["wans"])
+        targets, target_errors = st.check_targets(values["targets"])
+        errors.update(target_errors)
         if errors:
-            self._show("network", errors, values)
+            notes.pop("network_test", None)
+            self.page_settings("network", errors, values)
             return
-        results = backend.apply_network(network)
-        self.session.flash["diag"] = results
-        if not all(ok for _, ok in results):
-            self._show("network", {}, values)
+        running = notes.get("network_test")
+        if running and running["results"] is None:     # a second click while it is testing
+            self.redirect("/network")
+            return
+        if self.field("action") == "test":
+            # The test takes seconds: it runs in the background and the page, which says
+            # "Testing" meanwhile, reloads until the result is there.
+            record = {"values": values, "results": None, "passed": False}
+            notes["network_test"] = record
+
+            def run() -> None:
+                try:
+                    results = backend.apply_network(network)
+                except Exception as error:
+                    print("wanmon: network test failed: %r" % error, flush=True)
+                    results = [("lan", False)]
+                record["passed"] = all(ok for _, ok in results)
+                record["results"] = results
+            threading.Thread(target=run, daemon=True).start()
+            self.redirect("/network")
+            return
+
+        tested = notes.pop("network_test", None)
+        if not (tested and tested["passed"] and tested["values"] == values):
+            # Something was changed after the test: the result no longer counts.
+            self.page_settings("network", {"_": "err.network.retest"}, values)
             return
 
         def change(config):
             config["network"] = network
-            advance(config, "network")
+            config["timings"]["targets"] = targets
         self.app.store.update(change)
-        self.redirect(self._url("network"))
+        self._saved()
+        self.redirect("/network")
 
-    # step 3: WANs
+    # --- WANs ------------------------------------------------------------------------
 
     def _wan_index(self, text: str) -> int | None:
         return int(text) if text.isdigit() and int(text) < len(self.cfg["wans"]) else None
 
-    def _setup_wans(self, errors, values, flash) -> str:
+    def _form_wans(self, errors, values) -> str:
         wans = self.cfg["wans"]
         tests = self.session.notes.get("tests", {})
         editing = self._wan_index(self._param("edit") if self.command == "GET"
@@ -690,32 +702,37 @@ class Handler(BaseHTTPRequestHandler):
         if values is None:
             values = dict(wans[editing]) if editing is not None else {"label": "", "source_ip": ""}
         out = self._intro("setup.wans.intro")
+        if self.cfg["network"] is None:     # the addresses are checked against the network
+            return (self.notice("warn", self.tr("wans.need_network"))
+                    + '<p class="actions"><a class="btn primary" href="/network">{}</a></p>'
+                    .format(esc(self.tr("wans.go_network"))))
         if wans:
             rows = []
             for index, wan in enumerate(wans):
-                result = tests.get(index)
-                if result is None:
+                if index not in tests:
                     cell = '<span class="muted">{}</span>'.format(
                         esc(self.tr("wans.not_tested")))
                 else:
+                    result, when = tests[index]     # the time shows that a repeat did run
                     answered = [target for target, ok in result if ok]
                     if answered:
-                        cell = '<span class="ok">{} {}</span>'.format(TICK,
-                            esc(self.tr("test.ok", targets=", ".join(answered))))
+                        cell = '<span class="ok">{} {}</span>'.format(TICK, esc(self.tr(
+                            "test.ok", time=when, targets=", ".join(answered))))
                     else:
                         cell = '<span class="fail">{} {}</span>'.format(CROSS, esc(self.tr(
-                            "test.fail", targets=", ".join(target for target, _ in result))))
+                            "test.fail", time=when,
+                            targets=", ".join(target for target, _ in result))))
                 actions = '{}<input type="hidden" name="index" value="{}">{}</form>'.format(
-                    self._form("wans", cls="inline"), index,
+                    self.form_open("/wans", "inline"), index,
                     self.button("btn.test", "test", "secondary small"))
                 if self.session.authed:
                     actions = (
                         '{form}<input type="hidden" name="index" value="{index}">{test} '
                         '<a class="btn secondary small" href="{edit_url}">{edit}</a> {remove}'
                         "</form>").format(
-                            form=self._form("wans", cls="inline"), index=index,
+                            form=self.form_open("/wans", "inline"), index=index,
                             test=self.button("btn.test", "test", "secondary small"),
-                            edit_url=esc(self._url("wans", "edit=%d" % index)),
+                            edit_url="/wans?edit=%d" % index,
                             edit=esc(self.tr("btn.edit")),
                             remove=self.button("btn.remove", "remove", "danger small"))
                 rows.append("<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>".format(
@@ -733,11 +750,11 @@ class Handler(BaseHTTPRequestHandler):
             head = ""
         else:
             buttons = '{} <a class="btn secondary" href="{}">{}</a>'.format(
-                self.button("btn.save", "save"), esc(self._url("wans")),
+                self.button("btn.save", "save"), "/wans",
                 esc(self.tr("btn.cancel")))
             head = '<h3>{}</h3><input type="hidden" name="index" value="{}">'.format(
                 esc(self.tr("wans.editing", label=wans[editing]["label"])), editing)
-        out += (self._form("wans", cls="form add") + head
+        out += (self.form_open("/wans", "form add") + head
                 + '<div class="row">'
                 + self.text_field("label", "field.label", values["label"],
                                   help_key="help.label", error=errors.get("label", ""),
@@ -747,10 +764,6 @@ class Handler(BaseHTTPRequestHandler):
                                   attrs='inputmode="decimal" autocomplete="off"')
                 + "</div>"
                 + '<p class="actions">{}</p></form>'.format(buttons))
-        if wans and self.wizard and editing is None:
-            out += (self._form("wans")
-                    + '<p class="actions">{}</p></form>'.format(
-                        self.button("btn.continue", "next")))
         return out
 
     def _save_wans(self) -> None:
@@ -758,6 +771,9 @@ class Handler(BaseHTTPRequestHandler):
         wans = self.cfg["wans"]
         action = self.field("action")
         index = self._wan_index(self.field("index"))
+        if self.cfg["network"] is None:
+            self.redirect("/wans")
+            return
         if action == "add" or (action == "save" and index is not None):
             skip = index if action == "save" else None
             values = {"label": self.field("label"), "source_ip": self.field("source_ip")}
@@ -766,7 +782,7 @@ class Handler(BaseHTTPRequestHandler):
             if not errors and changed and backend.ip_in_use(wan["source_ip"]):
                 errors = {"source_ip": "err.ip.in_use"}
             if errors:
-                self._show("wans", errors, values)
+                self.page_settings("wans", errors, values)
                 return
             if skip is None:
                 self.app.store.update(lambda config: config["wans"].append(wan))
@@ -774,100 +790,202 @@ class Handler(BaseHTTPRequestHandler):
                 self.app.store.update(lambda config: config["wans"].__setitem__(skip, wan))
                 self.session.notes.get("tests", {}).pop(skip, None)
         elif action == "test" and index is not None:
-            self.session.notes.setdefault("tests", {})[index] = backend.test_wan(
-                wans[index], self.cfg["timings"])
+            result = backend.test_wan(wans[index], self.cfg["timings"])
+            when = datetime.now(zoneinfo.ZoneInfo(self.timezone())).strftime("%H:%M:%S")
+            self.session.notes.setdefault("tests", {})[index] = (result, when)
         elif action == "remove" and index is not None:
-            if len(wans) == 1 and not self.wizard:
-                self._show("wans", {"_": "err.wans.last"})
-                return
             self.app.store.update(lambda config: config["wans"].pop(index))
             self.session.notes.pop("tests", None)   # positions changed
-        elif action == "next" and self.wizard:
-            if not wans:
-                self.page_setup({"_": "err.wans.none"})
-                return
-            self.app.store.update(lambda config: advance(config, "wans"))
-            self.redirect("/setup?step=email")
-            return
-        self.redirect(self._url("wans"))
+        self.redirect("/wans")
 
-    # step 4: email
+    # --- notifications -----------------------------------------------------------------
 
-    def _setup_email(self, errors, values, flash) -> str:
-        email = self.cfg["email"]
-        if values is None:
-            values = {name: str(email[name]) for name in EMAIL_FIELDS if name != "to"}
-            values["to"] = "\n".join(email["to"])
-            if not email["smtp_host"] and self.lang in st.MAIL_LANGS:
+    def _form_notifications(self, errors, values) -> str:
+        stored = self.cfg["email"]
+        tested = self.session.notes.get("email_test")       # the last test of this session
+        sending = bool(tested) and tested["pending"]
+        failed = tested["error"] if tested and not sending else None
+        fresh = values is None
+        if fresh:
+            base = tested["email"] if tested else stored
+            values = {name: str(base[name]) for name in EMAIL_FIELDS if name != "to"}
+            values["to"] = ", ".join(base["to"])
+            values["enabled"] = bool(tested) or stored["enabled"]
+            values["has_password"] = bool(base["password"])
+            if not base["smtp_host"] and self.lang in st.MAIL_LANGS:
                 values["language"] = self.lang      # first visit: follow the UI language
-        out = self._intro("setup.email.intro")
+        # Save is unlocked by the code of a test email sent with exactly these settings, or
+        # when the settings on screen are the ones already saved. No JavaScript: the fields
+        # carry a pattern equal to their value, and the stylesheet locks Save as soon as one
+        # stops matching. The server checks again when the form arrives.
+        baseline = (fresh or values.get("baseline", False)) and not errors.keys() - {"code"}
+        saved = baseline and not tested and bool(stored["smtp_host"])
+        waiting = baseline and bool(tested) and not sending and not failed
+        state = ""
+        if fresh and sending:
+            state = self._busy("email.sending")
+        elif fresh and failed:
+            state = self.notice("error", self.tr("email.test.fail", error=failed))
+        elif waiting:
+            state = self.notice("ok", self.tr("email.test.ok", to=", ".join(tested["email"]["to"])))
         security = [(code, self.tr("security." + code)) for code in st.SECURITY]
         languages = [(code, i18n.LANG_NAMES[code]) for code in st.MAIL_LANGS]
-        password_help = "help.smtp_password.saved" if email["password"] else \
-            "help.smtp_password.empty"
 
-        def text(name, **options):
+        def same(value) -> str:
+            if not baseline:
+                return ""
+            exact = "".join(char if char.isascii() and char.isalnum() else "\\u{%x}" % ord(char)
+                            for char in value) or ".{0}"
+            return ' pattern="{}" data-base'.format(exact)
+
+        def text(name, attrs="", **options):
+            if name in DELIVERY:
+                attrs += same(values[name])
             return self.text_field(name, "field." + name, values[name],
-                                   error=errors.get(name, ""), **options)
+                                   error=errors.get(name, ""), attrs=attrs, **options)
 
-        out += (self._form("email")
-                + '<div class="row">'
-                + text("smtp_host", attrs='autocomplete="off" required')
-                + text("smtp_port", help_key="help.smtp_port",
-                       attrs='inputmode="numeric" autocomplete="off" required')
-                + "</div>"
-                + self.select_field("security", "field.security", security, values["security"],
-                                    error=errors.get("security", ""))
-                + '<div class="row">'
-                + text("username", help_key="help.username", attrs='autocomplete="off"')
-                + self.text_field("smtp_password", "field.smtp_password", kind="password",
-                                  help_key=password_help, attrs='autocomplete="new-password"')
-                + "</div>"
-                + text("from", help_key="help.from", attrs='autocomplete="off"')
-                + self.area_field("to", "field.to", values["to"], help_key="help.to",
-                                  error=errors.get("to", ""))
-                + '<div class="row">'
-                + text("subject_prefix", attrs='maxlength="30" autocomplete="off"')
-                + self.select_field("language", "field.language", languages, values["language"],
-                                    error=errors.get("language", ""))
-                + "</div>"
-                + '<p class="actions">{} {}</p></form>'.format(
-                    self.button("btn.save_continue" if self.wizard else "btn.save", "next"),
-                    self.button("btn.save_send_test", "test", "secondary")))
-        return out
+        def select(name, options):
+            field = self.select_field(name, "field." + name, options, values[name],
+                                      error=errors.get(name, ""))
+            if baseline and name in DELIVERY:
+                field = field.replace("<select ", "<select data-base ").replace(
+                    " selected", " selected data-tested")
+            return field
 
-    def _save_email(self) -> None:
-        form = {name: self.raw(name) for name in EMAIL_FIELDS + ("smtp_password",)}
-        email, errors = st.check_email(form, self.cfg["email"])
-        if errors:
-            del form["smtp_password"]
-            self._show("email", errors, form)
+        def block(key):
+            return '<h3>{}</h3><p class="note">{}</p>'.format(
+                esc(self.tr("email.%s" % key)), esc(self.tr("email.%s.help" % key)))
+
+        password = MASK if values.get("has_password") else ""
+        code = cool = ""
+        if waiting:
+            # The same test may be sent again only after a while. The stylesheet unlocks the
+            # button when the time is up (classes in steps of 5 s); the server checks too.
+            left = RESEND_SECONDS - (time.monotonic() - tested["sent_at"])
+            if left > 0:
+                cool = " cool cool-%d" % min(RESEND_SECONDS, -(-left // 5) * 5)
+            code = (block("code")
+                    + self.text_field("code", "field.code", error=errors.get("code", ""),
+                                      attrs='inputmode="numeric" autocomplete="off" required '
+                                            'pattern="[0-9]{6}" maxlength="6" autofocus'))
+        # Hidden fields are still sent, and the buttons skip the browser's own validation, so
+        # the form can always be saved with the box cleared. Clearing it keeps every stored
+        # value, the password included.
+        return (self._intro("notifications.intro")
+                + '<div class="notify">'
+                + self.form_open("/notifications")
+                + '<label class="check"><input type="checkbox" name="enabled" value="1"{}>'
+                  '<span>{}</span></label>'.format(
+                      " checked" if values["enabled"] else "", esc(self.tr("field.email_enabled")))
+                + '<div class="email-settings">'
+                + block("account")
+                + '<div class="row">'
+                + text("smtp_host", 'autocomplete="off"')
+                + text("smtp_port", 'inputmode="numeric" autocomplete="off"',
+                       help_key="help.smtp_port")
+                + "</div>"
+                + select("security", security)
+                + '<div class="row">'
+                + text("username", 'autocomplete="off"', help_key="help.username")
+                # A password is never sent to the browser: the box shows a stand-in.
+                + self.text_field("smtp_password", "field.smtp_password", password,
+                                  kind="password", help_key="help.smtp_password",
+                                  attrs='autocomplete="new-password"' + same(password))
+                + "</div>"
+                + text("from", 'autocomplete="off"', help_key="help.from")
+                + block("recipients")
+                + text("to", 'autocomplete="off"', help_key="help.to")
+                + block("message")
+                + '<div class="row">'
+                + text("subject_prefix", 'maxlength="30" autocomplete="off"')
+                + select("language", languages)
+                + "</div>" + '<div class="email-settings">' + state + code + "</div></div>"
+                + '<p class="actions"><span class="email-settings"><button class="btn {}{}" '
+                  'name="action" value="test" formnovalidate{}>{}</button></span> '
+                  '<button class="btn {}{}" name="action" value="next" formnovalidate{}>{}'
+                  '</button></p><p class="retest email-settings">{}</p></form></div>'.format(
+                      "secondary" if saved or waiting else "primary", cool,
+                      " disabled" if sending else "",
+                      esc(self.tr("btn.resend" if waiting else "btn.send_test")),
+                      "primary" if saved or waiting else "secondary",
+                      "" if saved or waiting else " locked",
+                      " disabled" if sending else "",
+                      esc(self.tr("btn.save")), esc(self.tr("err.email.retest"))))
+
+    def _save_notifications(self) -> None:
+        """"Send a test email" saves nothing; Save needs the code that the test email carried."""
+        notes = self.session.notes
+        tested = notes.get("email_test")
+        if tested and tested["pending"]:        # a second click while the test is being sent
+            self.redirect("/notifications")
             return
-        self.app.store.update(lambda config: config.__setitem__("email", email))
-        if self.field("action") == "test":
-            try:
-                mailer.send_test(email)
-                self.session.flash["notice"] = (
-                    "ok", self.tr("email.test.ok", to=", ".join(email["to"])))
-            except (OSError, smtplib.SMTPException) as error:
-                self.session.flash["notice"] = (
-                    "error", self.tr("email.test.fail", error=str(error) or type(error).__name__))
-            self.redirect(self._url("email"))
-            return
-        if not self.wizard:
+        if not self.field("enabled"):
+            # Switched off: only the switch is saved; the rest waits as it was.
+            notes.pop("email_test", None)
+            self.app.store.update(lambda config: config["email"].__setitem__("enabled", False))
             self._saved()
-            self.redirect("/email")
+            self.redirect("/notifications")
             return
-        self.app.store.update(lambda config: advance(config, "email"))
-        self.redirect("/setup?step=timings")
+        stored = self.cfg["email"]
+        form = {name: self.raw(name) for name in EMAIL_FIELDS + ("smtp_password",)}
+        typed = form["smtp_password"]
+        if typed == MASK:       # untouched: the password of the test, or else the stored one
+            form["smtp_password"] = tested["email"]["password"] if tested else ""
+        email, errors = st.check_email(form, stored)
+        # A password typed now is not kept when the form comes back with an error; the
+        # stand-in keeps meaning the password of the last test, or the stored one.
+        form.update(enabled=True, has_password=typed == MASK)
+        del form["smtp_password"]
+        if errors:
+            self.page_settings("notifications", errors, form)
+            return
+        if self.field("action") == "test":
+            if tested and not tested["error"] and same_delivery(tested["email"], email):
+                left = RESEND_SECONDS - (time.monotonic() - tested["sent_at"])
+                if left > 0:        # the very same test, too soon
+                    self.session.flash["notice"] = (
+                        "error", self.tr("err.email.wait", seconds=int(left) + 1))
+                    self.redirect("/notifications")
+                    return
+            # Sending takes seconds: it runs in the background and the page, which says
+            # "Sending" meanwhile, reloads until it is done. Nothing is saved.
+            record = {"email": email, "code": "%06d" % secrets.randbelow(10 ** 6),
+                      "pending": True, "error": None}
+            notes["email_test"] = record
 
-    # step 5: timings
+            def run() -> None:
+                try:
+                    mailer.send_test(email, record["code"])
+                except (OSError, smtplib.SMTPException) as error:
+                    record["error"] = str(error) or type(error).__name__
+                except Exception as error:
+                    record["error"] = repr(error)
+                record["sent_at"] = time.monotonic()
+                record["pending"] = False
+            threading.Thread(target=run, daemon=True).start()
+            self.redirect("/notifications")
+            return
 
-    def _setup_timings(self, errors, values, flash) -> str:
+        if tested and not tested["error"] and same_delivery(tested["email"], email):
+            if not auth.same(self.field("code"), tested["code"]):
+                self.page_settings("notifications", {"code": "err.code"},
+                                   {**form, "baseline": True})
+                return
+        elif not same_delivery(email, stored):
+            # Something was changed after the test, or there was no test at all.
+            self.page_settings("notifications", {"_": "err.email.retest"}, form)
+            return
+        notes.pop("email_test", None)
+        self.app.store.update(lambda config: config.__setitem__("email", email))
+        self._saved()
+        self.redirect("/notifications")
+
+    # --- timings -----------------------------------------------------------------------
+
+    def _form_timings(self, errors, values) -> str:
         timings = self.cfg["timings"]
         if values is None:
             values = {name: str(timings[name]) for name in st.NUMBERS}
-            values["targets"] = ", ".join(timings["targets"])
             values["timezone"] = self.timezone()
         zones = "".join('<option value="{}">'.format(esc(name))
                         for name in sorted(zoneinfo.available_timezones()))
@@ -878,17 +996,14 @@ class Handler(BaseHTTPRequestHandler):
                             attrs='inputmode="numeric" autocomplete="off" required')
             for name in st.NUMBERS)
         return (self._intro("setup.timings.intro")
-                + self._form("timings")
+                + self.form_open("/timings")
                 + '<div class="grid">' + fields + "</div>"
-                + self.text_field("targets", "field.targets", values["targets"],
-                                  help_key="help.targets", error=errors.get("targets", ""),
-                                  attrs='autocomplete="off" required')
                 + self.text_field("timezone", "field.timezone", values["timezone"],
                                   help_key="help.timezone", error=errors.get("timezone", ""),
                                   attrs='list="zones" autocomplete="off" required')
                 + '<datalist id="zones">{}</datalist>'.format(zones)
                 + '<p class="actions">{}</p></form>'.format(
-                    self.button("btn.save_continue" if self.wizard else "btn.save")))
+                    self.button("btn.save")))
 
     def _save_timings(self) -> None:
         form = {name: self.field(name) for name in TIMING_FIELDS + ("timezone",)}
@@ -896,48 +1011,12 @@ class Handler(BaseHTTPRequestHandler):
         timezone, zone_errors = st.check_timezone(form["timezone"])
         errors.update(zone_errors)
         if errors:
-            self._show("timings", errors, form)
+            self.page_settings("timings", errors, form)
             return
-        if not self.wizard:
-            self.app.store.update(
-                lambda config: config.update(timings=timings, timezone=timezone))
-            self._saved()
-            self.redirect("/timings")
-            return
-
-        def change(config):
-            config.update(timings=timings, timezone=timezone)
-            advance(config, "timings")
-        self.app.store.update(change)
-        self.redirect("/setup?step=enable")
-
-    # step 6: enable
-
-    def _setup_enable(self, errors, values, flash) -> str:
-        cfg = self.cfg
-        network, timings = cfg["network"], cfg["timings"]
-        rows = (
-            ("summary.network", "{} · {}".format(network["parent"], network["subnet"])),
-            ("summary.wans", ", ".join("{} ({})".format(wan["label"], wan["source_ip"])
-                                       for wan in cfg["wans"])),
-            ("summary.email", ", ".join(cfg["email"]["to"])),
-            ("summary.timings", self.tr("summary.timings.value", interval=timings["interval"],
-                                        down_after=timings["down_after"])),
-        )
-        summary = "".join("<div><dt>{}</dt><dd>{}</dd></div>".format(esc(self.tr(key)), esc(value))
-                          for key, value in rows)
-        return (self._intro("setup.enable.intro")
-                + '<dl class="summary-list">{}</dl>'.format(summary)
-                + '<p class="note">{}</p>'.format(esc(self.tr("setup.enable.reminder")))
-                + self.form_open("/setup", "enable")
-                + '<p class="actions">{}</p></form>'.format(self.button("btn.start")))
-
-    def _save_enable(self) -> None:
-        def change(config):
-            config["enabled"] = True
-            advance(config, "enable")
-        self.app.store.update(change)
-        self.redirect("/")
+        timings["targets"] = self.cfg["timings"]["targets"]     # set on the Network page
+        self.app.store.update(lambda config: config.update(timings=timings, timezone=timezone))
+        self._saved()
+        self.redirect("/timings")
 
     # --- demo --------------------------------------------------------------------
 
@@ -956,7 +1035,7 @@ class Handler(BaseHTTPRequestHandler):
                 if name == backend.scenario else "")
             for name in demo_module.SCENARIOS)
         hints = "".join("<li>{}</li>".format(esc(self.tr("demo.hint." + name)))
-                        for name in ("wlan0", "br0", "in_use", "fail"))
+                        for name in ("br0", "in_use", "fail"))
         if self.session.authed:
             sample = self.button("demo.sample", "sample", "secondary")
         else:
@@ -973,8 +1052,7 @@ class Handler(BaseHTTPRequestHandler):
             sample=sample,
             erase=self.button("demo.erase", "erase", "danger"),
         )
-        self.send_page("", self.tr("demo.title"), content,
-                       bare=not (self.session.authed and st.setup_done(self.cfg)))
+        self.send_page("", self.tr("demo.title"), content, bare=self.cfg["auth"] is None)
 
     def post_demo(self) -> None:
         action = self.field("action")
@@ -983,11 +1061,8 @@ class Handler(BaseHTTPRequestHandler):
             self.app.sessions.clear()
             self.redirect("/setup")
         elif action == "sample" and self.session.authed:
-            def change(config):
-                config.update(copy.deepcopy(demo_module.SAMPLE))
-                config["setup"] = len(SETUP_STEPS)
-                config["enabled"] = True
-            self.app.store.update(change)
+            self.app.store.update(
+                lambda config: config.update(copy.deepcopy(demo_module.SAMPLE)))
             self.redirect("/")
         else:
             self.redirect("/demo")

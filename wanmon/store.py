@@ -11,10 +11,8 @@ from pathlib import Path
 
 from .backend import DEFAULT_TIMINGS
 
-SETUP_STEPS = ("password", "network", "wans", "email", "timings", "enable")
 SECURITY = ("starttls", "ssl", "none")
 MAIL_LANGS = ("en", "pt-BR")
-MIN_PASSWORD = 8
 MAX_LABEL = 32
 MAX_PREFIX = 30
 NUMBERS = ("interval", "retry_interval", "down_after", "up_after", "ping_timeout")
@@ -22,6 +20,7 @@ _ADDRESS = re.compile(r"^[^@\s]+@[^@\s]+$")
 _SEPARATORS = re.compile(r"[\s,;]+")
 
 DEFAULT_EMAIL = {
+    "enabled": False,      # off keeps every other value, ready to be switched on again
     "smtp_host": "",
     "smtp_port": 587,
     "security": "starttls",
@@ -38,25 +37,28 @@ def default_config() -> dict:
     return {
         "version": 1,
         "auth": None,
-        "setup": 0,            # index of the next setup step; len(SETUP_STEPS) when finished
         "network": None,
         "wans": [],
         "email": copy.deepcopy(DEFAULT_EMAIL),
         "timings": copy.deepcopy(DEFAULT_TIMINGS),
         "timezone": None,      # IANA name; None until chosen, meaning the host's time zone
-        "enabled": False,
     }
-
-
-def setup_done(config: dict) -> bool:
-    return config["setup"] >= len(SETUP_STEPS)
 
 
 class Store:
     def __init__(self, data_dir: str) -> None:
         self.path = Path(data_dir) / "config.json"
         self._lock = threading.RLock()
+        self._stamp = self._on_disk()
         self._config = self._load()
+
+    def _on_disk(self):
+        """Identifies the file's current contents, or None when there is no file."""
+        try:
+            info = self.path.stat()
+            return (info.st_mtime_ns, info.st_ino, info.st_size)
+        except FileNotFoundError:
+            return None
 
     def _load(self) -> dict:
         config = default_config()
@@ -64,15 +66,27 @@ class Store:
             config.update(json.loads(self.path.read_text(encoding="utf-8")))
         except FileNotFoundError:
             pass
+        config["email"] = {**DEFAULT_EMAIL, **config["email"]}
+        for old in ("setup", "enabled"):        # left by versions that had a setup wizard
+            config.pop(old, None)
         return config
+
+    def _refresh(self) -> None:
+        """Pick up a change made by another process (the reset commands) without a restart."""
+        stamp = self._on_disk()
+        if stamp != self._stamp:
+            self._stamp = stamp
+            self._config = self._load()
 
     def get(self) -> dict:
         with self._lock:
+            self._refresh()
             return copy.deepcopy(self._config)
 
     def update(self, change) -> dict:
         """Apply change(config) to a copy and save it; nothing changes if either step fails."""
         with self._lock:
+            self._refresh()
             config = copy.deepcopy(self._config)
             change(config)
             self._save(config)
@@ -80,7 +94,7 @@ class Store:
             return copy.deepcopy(config)
 
     def reset(self) -> None:
-        self.update(lambda config: (config.clear(), config.update(default_config())))
+        self.erase()
 
     def _save(self, config: dict) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -93,6 +107,13 @@ class Store:
             os.fsync(handle.fileno())
         os.chmod(tmp, 0o600)
         os.replace(tmp, self.path)
+        self._stamp = self._on_disk()
+
+    def erase(self) -> None:
+        """Remove every setting, including the password."""
+        with self._lock:
+            self.path.unlink(missing_ok=True)
+            self._refresh()
 
 
 # --- validation ------------------------------------------------------------------
@@ -110,8 +131,8 @@ def split_list(text: str) -> list[str]:
 
 
 def check_password(password: str, again: str) -> dict:
-    if len(password) < MIN_PASSWORD:
-        return {"password": "err.password.short"}
+    if not password:        # any password will do: its strength is the user's own business
+        return {"password": "err.password.empty"}
     if password != again:
         return {"password2": "err.password.mismatch"}
     return {}
@@ -187,21 +208,24 @@ def check_timings(form: dict):
             errors["retry_interval"] = "err.timings.retry"
         elif timings["ping_timeout"] >= timings["retry_interval"]:
             errors["ping_timeout"] = "err.timings.timeout"
-
-    targets = split_list(form.get("targets", ""))
-    if not targets:
-        errors["targets"] = "err.targets.empty"
-    elif any(_ipv4(target) is None for target in targets):
-        errors["targets"] = "err.targets.invalid"
-    else:
-        timings["targets"] = [str(_ipv4(target)) for target in targets]
     return (None, errors) if errors else (timings, {})
+
+
+def check_targets(text: str):
+    """The addresses every WAN is tested against."""
+    targets = split_list(text)
+    if not targets:
+        return None, {"targets": "err.targets.empty"}
+    if any(_ipv4(target) is None for target in targets):
+        return None, {"targets": "err.targets.invalid"}
+    return [str(_ipv4(target)) for target in targets], {}
 
 
 def check_email(form: dict, current: dict):
     """The SMTP password is write-only: an empty field keeps the stored one."""
     errors = {}
     email = {
+        "enabled": True,
         "smtp_host": form.get("smtp_host", "").strip(),
         "security": form.get("security", ""),
         "username": form.get("username", "").strip(),

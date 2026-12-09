@@ -246,39 +246,6 @@ h3 { font-size: 1.05rem; margin: 1.5rem 0 0.5rem; }
   font-size: 0.8rem;
 }
 
-/* --- setup steps -------------------------------------------------------------- */
-
-.steps {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.4rem;
-  margin: 0 0 0.5rem;
-  padding: 0;
-  list-style: none;
-  counter-reset: step;
-  font-size: 0.92rem;
-}
-
-.steps li {
-  counter-increment: step;
-  padding: 0.3rem 0.8rem;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  color: var(--muted);
-}
-
-.steps li::before { content: counter(step) ". "; }
-.steps li.done { border-color: var(--up); }
-.steps li.done a { color: var(--up); text-decoration: none; }
-.steps li.done a:hover { text-decoration: underline; }
-
-.steps li.current {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: var(--surface);
-  font-weight: 600;
-}
-
 /* --- forms -------------------------------------------------------------------- */
 
 .form { max-width: 42rem; }
@@ -384,6 +351,7 @@ input:focus-visible, select:focus-visible, textarea:focus-visible,
 .notice-info { background: var(--surface); border: 1px solid var(--line); color: var(--muted); }
 .notice-ok { background: var(--up-bg); color: var(--up); }
 .notice-error { background: var(--down-bg); color: var(--down); }
+.notice-warn { background: var(--suspect-bg); color: var(--suspect); font-weight: 600; }
 
 /* --- lists and tables --------------------------------------------------------- */
 
@@ -423,18 +391,6 @@ input:focus-visible, select:focus-visible, textarea:focus-visible,
 
 .inline { display: inline; }
 
-.summary-list { max-width: 42rem; margin: 0 0 1.25rem; }
-
-.summary-list div {
-  display: grid;
-  grid-template-columns: 10rem 1fr;
-  gap: 1rem;
-  padding: 0.5rem 0;
-  border-top: 1px solid var(--line);
-}
-
-.summary-list dd { text-align: left; }
-
 @media (max-width: 40rem) {
   /* Header: name and sign-in button on the first line, the whole menu on the second. */
   .bar nav {
@@ -452,9 +408,122 @@ input:focus-visible, select:focus-visible, textarea:focus-visible,
   .list tr:last-child { border-bottom: 0; }
   .list td { display: block; padding: 0.2rem 0.8rem; border: 0; }
   .list td:last-child { text-align: left; padding-top: 0.5rem; }
-  .summary-list div { grid-template-columns: 1fr; gap: 0.1rem; }
 }
 
 /* Settings pages seen without signing in: every control is switched off. */
 .readonly { border: 0; margin: 0; padding: 0; min-width: 0; }
 .readonly .actions { display: none; }
+
+.btn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+/* Network step, without JavaScript: when the interface or the addresses on screen are no
+   longer the ones that were tested, hide the result and lock Save. */
+.retest { display: none; color: var(--suspect); font-size: 0.92rem; }
+.tested:has(input[name="parent"]:checked:not([data-tested])) .results,
+.tested:has(input[name="targets"]:invalid) .results { display: none; }
+.tested:has(input[name="parent"]:checked:not([data-tested])) .retest,
+.tested:has(input[name="targets"]:invalid) .retest { display: block; }
+.tested:has(input[name="parent"]:checked:not([data-tested])) button[value="next"],
+.tested:has(input[name="targets"]:invalid) button[value="next"] {
+  opacity: 0.4;
+  pointer-events: none;
+}
+
+/* Notifications, without JavaScript: a channel's settings show only while its box is ticked. */
+.check {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin-bottom: 1.1rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.check input { width: 1.1rem; height: 1.1rem; margin: 0; }
+.notify:has(input[name="enabled"]:not(:checked)) .email-settings { display: none; }
+.email-settings h3 {
+  max-width: 42rem;
+  margin-top: 1.75rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--line);
+}
+.email-settings h3 + .note { margin: 0 0 1rem; color: var(--muted); font-size: 0.92rem; }
+
+/* Save on the Notifications page stays locked until a test email was confirmed with its code,
+   and locks again as soon as a tested field is changed. Clearing the box always unlocks it. */
+.notify:has(input[name="enabled"]:checked) button[value="next"].locked,
+.notify:has(input[name="enabled"]:checked):has(.email-settings input:invalid) button[value="next"],
+.notify:has(input[name="enabled"]:checked):has(select[data-base] option:checked:not([data-tested])) button[value="next"] {
+  opacity: 0.4;
+  pointer-events: none;
+}
+.notify:has(button[value="next"].locked) .retest,
+.notify:has(input[data-base]:invalid) .retest,
+.notify:has(option[data-tested]:not(:checked)) .retest { display: block; }
+.notify:has(input[name="enabled"]:not(:checked)) .retest { display: none; }
+
+/* A test running in the background: the page reloads by itself until the result is there. */
+.busy { max-width: 42rem; margin-top: 1rem; font-weight: 600; color: var(--text, inherit); }
+.busy::before {
+  content: "";
+  display: inline-block;
+  width: 0.9em;
+  height: 0.9em;
+  margin-right: 0.6em;
+  vertical-align: -0.1em;
+  border: 2px solid var(--line);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* "Send again" unlocks some time after the last test email. No JavaScript: a delayed animation
+   does it, in steps of 5 s; the bar under the button shrinks meanwhile. Changing a tested field
+   makes it a different test, which may be sent at once. */
+.cool {
+  position: relative;
+  opacity: 0.4;
+  pointer-events: none;
+  animation: unlock 0.01s linear forwards;
+}
+.cool::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: -0.35rem;
+  width: 100%;
+  height: 2px;
+  background: var(--accent);
+  transform-origin: left;
+  animation: shrink linear forwards;
+}
+@keyframes unlock { to { opacity: 1; pointer-events: auto; } }
+@keyframes shrink { to { transform: scaleX(0); } }
+.cool-5 { animation-delay: 5s; }
+.cool-5::after { animation-duration: 5s; }
+.cool-10 { animation-delay: 10s; }
+.cool-10::after { animation-duration: 10s; }
+.cool-15 { animation-delay: 15s; }
+.cool-15::after { animation-duration: 15s; }
+.cool-20 { animation-delay: 20s; }
+.cool-20::after { animation-duration: 20s; }
+.cool-25 { animation-delay: 25s; }
+.cool-25::after { animation-duration: 25s; }
+.cool-30 { animation-delay: 30s; }
+.cool-30::after { animation-duration: 30s; }
+.cool-35 { animation-delay: 35s; }
+.cool-35::after { animation-duration: 35s; }
+.cool-40 { animation-delay: 40s; }
+.cool-40::after { animation-duration: 40s; }
+.cool-45 { animation-delay: 45s; }
+.cool-45::after { animation-duration: 45s; }
+.cool-50 { animation-delay: 50s; }
+.cool-50::after { animation-duration: 50s; }
+.cool-55 { animation-delay: 55s; }
+.cool-55::after { animation-duration: 55s; }
+.cool-60 { animation-delay: 60s; }
+.cool-60::after { animation-duration: 60s; }
+.notify:has(input[data-base]:invalid) .cool,
+.notify:has(option[data-tested]:not(:checked)) .cool { animation: none; opacity: 1; pointer-events: auto; }
+.notify:has(input[data-base]:invalid) .cool::after,
+.notify:has(option[data-tested]:not(:checked)) .cool::after { display: none; }
