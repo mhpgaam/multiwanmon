@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 import zoneinfo
-from datetime import datetime
+from datetime import datetime, timezone
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -348,12 +348,12 @@ class Handler(BaseHTTPRequestHandler):
         return self._wrap(name, label_key, control, help_key, error)
 
     def select_field(self, name: str, label_key: str, options, selected: str, *,
-                     error: str = "") -> str:
+                     help_key: str = "", error: str = "") -> str:
         control = '<select id="f-{0}" name="{0}">{1}</select>'.format(name, "".join(
             '<option value="{}"{}>{}</option>'.format(
                 esc(value), " selected" if value == selected else "", esc(text))
             for value, text in options))
-        return self._wrap(name, label_key, control, "", error)
+        return self._wrap(name, label_key, control, help_key, error)
 
     def button(self, label_key: str, action: str = "", cls: str = "primary") -> str:
         value = ' name="action" value="{}"'.format(action) if action else ""
@@ -988,8 +988,15 @@ class Handler(BaseHTTPRequestHandler):
         if values is None:
             values = {name: str(timings[name]) for name in st.NUMBERS}
             values["timezone"] = self.timezone()
-        zones = "".join('<option value="{}">'.format(esc(name))
-                        for name in sorted(zoneinfo.available_timezones()))
+        now = datetime.now(timezone.utc)
+        names = sorted(zoneinfo.available_timezones() | {values["timezone"]})
+        zones = []
+        for name in names:
+            try:
+                offset = now.astimezone(zoneinfo.ZoneInfo(name)).strftime("%z")
+            except (zoneinfo.ZoneInfoNotFoundError, ValueError, OSError):
+                continue
+            zones.append((name, "{} (UTC{}:{})".format(name, offset[:3], offset[3:5])))
         fields = "".join(
             self.text_field(name, "field." + name, values[name],
                             help_key="" if name == "ping_timeout" else "help." + name,
@@ -999,10 +1006,9 @@ class Handler(BaseHTTPRequestHandler):
         return (self._intro("setup.timings.intro")
                 + self.form_open("/timings")
                 + '<div class="grid">' + fields + "</div>"
-                + self.text_field("timezone", "field.timezone", values["timezone"],
-                                  help_key="help.timezone", error=errors.get("timezone", ""),
-                                  attrs='list="zones" autocomplete="off" required')
-                + '<datalist id="zones">{}</datalist>'.format(zones)
+                + self.select_field("timezone", "field.timezone", zones, values["timezone"],
+                                    help_key="help.timezone",
+                                    error=errors.get("timezone", ""))
                 + '<p class="actions">{}</p></form>'.format(
                     self.button("btn.save")))
 

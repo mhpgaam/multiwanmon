@@ -369,3 +369,16 @@ class NetTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HostTimezoneTest(unittest.TestCase):
+    def test_localtime_link_wins_over_a_stale_timezone_file(self):
+        import os
+        import tempfile
+        from multiwanmon import hostinfo
+        with tempfile.TemporaryDirectory() as etc:
+            with open(os.path.join(etc, "timezone"), "w", encoding="utf-8") as file:
+                file.write("Etc/UTC\n")
+            self.assertEqual(hostinfo.host_timezone(etc), "Etc/UTC")
+            os.symlink("/usr/share/zoneinfo/Europe/London", os.path.join(etc, "localtime"))
+            self.assertEqual(hostinfo.host_timezone(etc), "Europe/London")

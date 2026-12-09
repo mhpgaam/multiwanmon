@@ -588,7 +588,9 @@ class PagesTest(ServerCase):
         self.assertEqual(self.store.get()["timezone"], "Europe/London")
         self.store.update(lambda config: config.__setitem__("timezone", None))
         b.get("/timings")
-        self.assertIn('value="%s"' % self.backend.host_timezone(), b.body)
+        self.assertIn('<option value="%s" selected>' % self.backend.host_timezone(), b.body)
+        self.assertIn('<option value="Asia/Kolkata">Asia/Kolkata (UTC+05:30)', b.body)
+        self.assertNotIn("datalist", b.body)
         self.save_email(smtp_host="mail.example.com", smtp_port="465", security="ssl",
                         smtp_password=web.MASK)
         email = self.store.get()["email"]

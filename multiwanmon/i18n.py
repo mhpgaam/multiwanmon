@@ -207,8 +207,8 @@ _TEXTS = {
         "field.ping_timeout": "Wait for each answer (seconds)",
         "field.timezone": "Time zone",
         "help.timezone": "For the times shown here and in the emails. Starts as the host's time "
-                         "zone. Example: Europe/London.",
-        "err.timezone": "Unknown time zone. Use a name such as Europe/London.",
+                         "zone.",
+        "err.timezone": "Unknown time zone.",
         "field.targets": "Test addresses",
         "help.targets": "Internet addresses that every WAN is tested against, separated by "
                         "commas. A link is up if any of them answers.",
@@ -444,8 +444,8 @@ _TEXTS = {
         "field.ping_timeout": "Esperar cada resposta por (segundos)",
         "field.timezone": "Fuso horário",
         "help.timezone": "Para os horários mostrados aqui e nos emails. Começa com o fuso do "
-                         "host. Exemplo: America/Sao_Paulo.",
-        "err.timezone": "Fuso horário desconhecido. Use um nome como America/Sao_Paulo.",
+                         "host.",
+        "err.timezone": "Fuso horário desconhecido.",
         "field.targets": "Endereços de teste",
         "help.targets": "Endereços da internet contra os quais cada WAN é testada, separados "
                         "por vírgula. O link está no ar se qualquer um responder.",

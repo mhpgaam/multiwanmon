@@ -15,15 +15,17 @@ from . import net, prober
 
 
 def host_timezone(etc: str = "/host/etc") -> str:
+    # /etc/localtime is what the system really uses; /etc/timezone is a legacy copy that some
+    # systems leave stale (it may say Etc/UTC while the clock follows another zone).
     candidates = []
+    try:
+        candidates.append(os.readlink(os.path.join(etc, "localtime")).split("zoneinfo/", 1)[1])
+    except (OSError, IndexError):
+        pass
     try:
         with open(os.path.join(etc, "timezone"), encoding="utf-8") as file:
             candidates.append(file.read().strip())
     except OSError:
-        pass
-    try:
-        candidates.append(os.readlink(os.path.join(etc, "localtime")).split("zoneinfo/", 1)[1])
-    except (OSError, IndexError):
         pass
     for name in candidates:
         try:
